@@ -73,7 +73,7 @@ nano .env
 ```env
 # OpenAI API (ProxyAPI)
 OPENAI_API_KEY=your_proxyapi_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 
 # Flask настройки
 FLASK_HOST=0.0.0.0
@@ -148,7 +148,7 @@ cp env.example .env
 echo "⚠️  ВАЖНО: Отредактируйте .env файл: nano .env"
 echo "   Минимально необходимые переменные:"
 echo "   OPENAI_API_KEY=your_proxyapi_key_here"
-echo "   OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1"
+echo "   OPENAI_API_BASE=https://api.proxyapi.ru/v1"
 read -p "Нажмите Enter после редактирования .env файла..."
 
 # 4. Настройка файрвола
@@ -218,7 +218,7 @@ cd ~/comp-site-analyz
 # 2. Создание .env
 cat > .env << 'EOF'
 OPENAI_API_KEY=your_proxyapi_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False

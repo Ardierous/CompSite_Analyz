@@ -314,6 +314,63 @@ body {
     max-width: 400px;
     width: 100%;
     box-shadow: var(--shadow);
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+}
+
+.tool-modal--wide {
+    max-width: 640px;
+}
+
+.clipboard-md-panel {
+    margin-bottom: 16px;
+}
+
+.clipboard-md-toolbar {
+    margin-bottom: 12px;
+}
+
+.clipboard-paste-btn {
+    width: 100%;
+}
+
+.clipboard-md-label {
+    display: block;
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+}
+
+.clipboard-md-textarea {
+    width: 100%;
+    min-height: 220px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    background: var(--bg-color);
+    border: 1px solid var(--border-color);
+    border-radius: 10px;
+    color: var(--text-primary);
+    font-size: 0.92rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    line-height: 1.45;
+    resize: vertical;
+    box-sizing: border-box;
+}
+
+.clipboard-md-textarea:focus {
+    outline: none;
+    border-color: var(--primary-color);
+}
+
+.clipboard-download-actions {
+    margin-bottom: 8px;
+}
+
+.tool-modal-ready-text {
+    margin: 0 0 16px 0;
+    font-size: 0.95rem;
+    color: var(--text-secondary);
+    line-height: 1.4;
 }
 
 .tool-modal-title {

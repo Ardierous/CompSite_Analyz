@@ -176,7 +176,7 @@ docker-compose -f scripts/docker-compose.prod.yml up -d
 ```env
 # OpenAI API (ProxyAPI)
 OPENAI_API_KEY=your_api_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 
 # Flask настройки
 FLASK_HOST=0.0.0.0

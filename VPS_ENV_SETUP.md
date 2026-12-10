@@ -28,7 +28,7 @@
 4. **Добавьте в файл следующие строки:**
    ```env
    OPENAI_API_KEY=sk-ваш-реальный-ключ-здесь
-   OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+   OPENAI_API_BASE=https://api.proxyapi.ru/v1
    FLASK_HOST=0.0.0.0
    FLASK_PORT=5000
    FLASK_DEBUG=False
@@ -64,7 +64,7 @@
 # На VPS выполните:
 cat > .env << 'EOF'
 OPENAI_API_KEY=sk-ваш-реальный-ключ-здесь
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False

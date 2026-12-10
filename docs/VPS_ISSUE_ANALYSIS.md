@@ -124,7 +124,7 @@ nano .env
 
 # Минимально необходимые переменные:
 # OPENAI_API_KEY=your_key_here
-# OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+# OPENAI_API_BASE=https://api.proxyapi.ru/v1
 # FLASK_HOST=0.0.0.0
 # FLASK_PORT=5000
 # FLASK_DEBUG=False

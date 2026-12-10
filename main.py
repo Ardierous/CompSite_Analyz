@@ -2235,15 +2235,139 @@ def _postprocess_pandoc_docx(docx_bytes, spacing=None, options=None):
 
 _PANDOC_INPUT_FORMATS = {
     '.md': 'markdown', '.markdown': 'markdown',
-    '.html': 'html', '.htm': 'html',
-    '.rst': 'rst', '.rest': 'rst',
-    '.tex': 'latex', '.latex': 'latex',
-    '.txt': 'markdown', '.text': 'markdown',
+    '.txt': 'plain', '.text': 'plain',
 }
+
+# Разрешённые расширения входных файлов для MD/текстовой конвертации
+_ALLOWED_TEXT_UPLOAD_EXTS = {'.md', '.markdown', '.txt'}
+
+# Мягкий лимит объёма текста (символы Unicode)
+TEXT_CONVERT_MAX_CHARS = 500_000
+
+_RE_MD_HEADING = re.compile(r'^#{1,6}\s+\S', re.M)
+_RE_MD_LIST = re.compile(r'^(\s*[-*+]|\s*\d+\.)\s+\S', re.M)
+_RE_MD_FENCE = re.compile(r'^```', re.M)
+_RE_MD_TABLE = re.compile(r'^\|.+\|', re.M)
+_RE_MD_LINK = re.compile(r'\[[^\]]+\]\([^)]+\)')
+_RE_MD_QUOTE = re.compile(r'^>\s+\S', re.M)
+_RE_HTML_TAG = re.compile(r'<[a-zA-Z][^>]*>')
+
+
+def _looks_like_html(text: str) -> bool:
+    """Грубая проверка: похоже ли содержимое на HTML."""
+    if not text:
+        return False
+    sample = text.lstrip()[:4000].lower()
+    if sample.startswith('<!doctype html') or sample.startswith('<html'):
+        return True
+    # типичный фрагмент из Word / браузера
+    if '<body' in sample or '<p ' in sample or '<p>' in sample or '<div' in sample:
+        return _RE_HTML_TAG.search(sample) is not None
+    return sample.count('<') >= 3 and _RE_HTML_TAG.search(sample) is not None
+
+
+def _strip_html_to_plain(text: str) -> str:
+    """HTML → обычный текст (для вставки из Word/браузера)."""
+    if not text or not _looks_like_html(text):
+        return text
+    try:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(text, 'html.parser')
+        for br in soup.find_all('br'):
+            br.replace_with('\n')
+        for tag in soup.find_all(['p', 'div', 'tr', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table']):
+            try:
+                tag.append('\n')
+            except Exception:
+                pass
+        plain = soup.get_text()
+    except Exception:
+        plain = re.sub(r'(?i)<br\s*/?>', '\n', text)
+        plain = re.sub(r'(?i)</(p|div|tr|li|h[1-6])>', '\n', plain)
+        plain = re.sub(r'<[^>]+>', '', plain)
+        try:
+            import html as html_lib
+            plain = html_lib.unescape(plain)
+        except Exception:
+            pass
+    # Нормализация пустых строк
+    plain = plain.replace('\r\n', '\n').replace('\r', '\n')
+    plain = re.sub(r'\n{3,}', '\n\n', plain)
+    return plain.strip('\n')
+
+
+def _looks_like_markdown(text: str) -> bool:
+    """
+    Эвристика: похож ли текст на Markdown.
+    Одиночный # внутри предложения не даёт высокого балла.
+    """
+    if not text or not text.strip():
+        return False
+    sample = text[:20000]
+    score = 0
+    if _RE_MD_FENCE.search(sample):
+        score += 3
+    score += min(6, len(_RE_MD_HEADING.findall(sample)) * 2)
+    score += min(4, len(_RE_MD_LIST.findall(sample)))
+    score += min(4, len(_RE_MD_TABLE.findall(sample)) * 2)
+    score += min(3, len(_RE_MD_LINK.findall(sample)))
+    score += min(2, len(_RE_MD_QUOTE.findall(sample)))
+    return score >= 3
+
+
+def _detect_text_content_mode(text: str) -> str:
+    """Сначала Markdown (эвристика), иначе простой текст."""
+    if _looks_like_markdown(text):
+        return 'markdown'
+    return 'plain'
+
+
+def _apply_basic_docx_styles(doc, spacing=None, options=None):
+    """Общие стили Normal/поля страницы для MD и plain-текста."""
+    def_pt = lambda d, key, subkey: (d or {}).get(key, {}).get(subkey, 0)
+    spacing = spacing or {}
+    opts = options or {}
+    line_spacing = opts.get('line_spacing', 1.15)
+    main_font_size = opts.get('main_font_size', 11)
+    main_pt = max(8, min(24, int(main_font_size) if main_font_size else 11))
+    try:
+        doc.styles['Normal'].font.name = 'Segoe UI'
+        doc.styles['Normal'].font.size = Pt(main_pt)
+        doc.styles['Normal'].paragraph_format.space_before = Pt(def_pt(spacing, 'normal', 'before'))
+        doc.styles['Normal'].paragraph_format.space_after = Pt(def_pt(spacing, 'normal', 'after'))
+        doc.styles['Normal'].paragraph_format.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        doc.styles['Normal'].paragraph_format.line_spacing = line_spacing
+    except Exception:
+        pass
+    try:
+        section = doc.sections[0]
+        section.page_width = Cm(21)
+        section.page_height = Cm(29.7)
+        section.left_margin = Cm(2)
+        section.right_margin = Cm(1.5)
+    except Exception:
+        pass
+
+
+def _plain_text_to_docx_content(doc, text, spacing=None, options=None):
+    """
+    Простой текст «как есть»: каждая строка → абзац Word,
+    без угадывания заголовков и списков.
+    """
+    if not DOCX_AVAILABLE:
+        raise RuntimeError('Модуль python-docx не установлен')
+    _apply_basic_docx_styles(doc, spacing=spacing, options=options)
+    normalized = (text or '').replace('\r\n', '\n').replace('\r', '\n')
+    lines = normalized.split('\n')
+    if not lines:
+        doc.add_paragraph('')
+        return
+    for line in lines:
+        doc.add_paragraph(line)
 
 
 def _convert_md_to_docx_pandoc(md_bytes, base_name, input_format='markdown'):
-    """Конвертация в DOCX через Pandoc (MD, HTML, RST, TXT и др.)."""
+    """Конвертация в DOCX через Pandoc (markdown / plain и др.)."""
     try:
         result = subprocess.run(['pandoc', '--version'], capture_output=True, text=True, timeout=5)
         if result.returncode != 0:
@@ -2253,7 +2377,7 @@ def _convert_md_to_docx_pandoc(md_bytes, base_name, input_format='markdown'):
     except subprocess.TimeoutExpired:
         return None, 'Ошибка проверки Pandoc'
     with tempfile.TemporaryDirectory() as tmpdir:
-        ext_map = {'markdown': '.md', 'html': '.html', 'rst': '.rst', 'latex': '.tex'}
+        ext_map = {'markdown': '.md', 'plain': '.txt', 'html': '.html', 'rst': '.rst', 'latex': '.tex'}
         ext = ext_map.get(input_format, '.md')
         inp_path = Path(tmpdir) / ('input' + ext)
         docx_path = Path(tmpdir) / 'output.docx'
@@ -2276,95 +2400,243 @@ def _convert_md_to_docx_pandoc(md_bytes, base_name, input_format='markdown'):
             return None, f'Конвертация заняла больше {MD_DOCX_TIMEOUT} с'
 
 
-@app.route('/api/convert/md-to-docx-pandoc', methods=['POST'])
-def convert_md_to_docx_pandoc():
-    """Конвертация MD → DOCX через Pandoc (стандартный алгоритм)."""
-    logger.info("POST /api/convert/md-to-docx-pandoc: запрос получен")
-    uploaded = request.files.get('file')
-    if not uploaded or uploaded.filename == '':
-        return jsonify({'error': 'Файл не выбран'}), 400
-    try:
-        md_bytes = uploaded.read()
-        logger.info(f"POST /api/convert/md-to-docx-pandoc: файл прочитан, {len(md_bytes)} байт")
-    except Exception as e:
-        logger.error(f"Ошибка чтения файла MD → DOCX (Pandoc): {e}", exc_info=True)
-        return jsonify({'error': f'Не удалось прочитать файл: {str(e)}'}), 500
-    try:
-        md_text = md_bytes.decode('utf-8')
-    except UnicodeDecodeError:
-        try:
-            md_text = md_bytes.decode('utf-8-sig')
-        except UnicodeDecodeError:
-            try:
-                md_text = md_bytes.decode('cp1251')
-            except (UnicodeDecodeError, LookupError):
-                return jsonify({'error': 'Неподдерживаемая кодировка. Файл должен быть текстовым (UTF-8).'}), 400
-        md_bytes = md_text.encode('utf-8')
-    suf = Path(uploaded.filename).suffix.lower()
-    in_fmt = _PANDOC_INPUT_FORMATS.get(suf, 'markdown')
-    docx_bytes, err = _convert_md_to_docx_pandoc(md_bytes, Path(uploaded.filename).stem, in_fmt)
-    if err:
-        logger.warning(f"Pandoc конвертация: {err}")
-        return jsonify({'error': err}), 500
-    use_pandoc_default = request.form.get('use_pandoc_default') in ('1', 'true', 'yes')
-    if not use_pandoc_default:
-        spacing = None
-        options = None
-        try:
-            raw = request.form.get('spacing')
-            if raw:
-                spacing = json.loads(raw)
-        except (TypeError, ValueError):
-            pass
-        try:
-            raw_opts = request.form.get('options')
-            if raw_opts:
-                options = json.loads(raw_opts)
-        except (TypeError, ValueError):
-            pass
-        docx_bytes = _postprocess_pandoc_docx(docx_bytes, spacing=spacing, options=options)
-    safe_name = "".join(c for c in Path(uploaded.filename).stem if c.isalnum() or c in (' ', '-', '_')).rstrip() or 'document'
-    download_name = f"{safe_name}_{datetime.now().strftime('%Y%m%d')}.docx"
-    download_name_ascii = "".join(c if ord(c) < 128 else '_' for c in download_name).rstrip('_') or 'document.docx'
-    disp_ascii = f'attachment; filename="{download_name_ascii}"'
-    try:
-        disp_value = f'{disp_ascii}; filename*=UTF-8\'\'{quote(download_name, safe="")}'
-    except Exception:
-        disp_value = disp_ascii
-    resp = Response(docx_bytes, status=200, mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-    resp.headers['Content-Disposition'] = disp_value
-    resp.headers['Content-Length'] = str(len(docx_bytes))
-    logger.info(f"POST /api/convert/md-to-docx-pandoc: готово, {len(docx_bytes)} байт")
-    return resp
+DOCX_PDF_TIMEOUT = 180
 
 
-@app.route('/api/convert/md-to-docx', methods=['POST'])
-def convert_md_to_docx():
-    """Принимает MD-файл, конвертирует в DOCX и возвращает файл для скачивания."""
-    logger.info("POST /api/convert/md-to-docx: запрос получен")
-    if not DOCX_AVAILABLE:
-        return jsonify({'error': 'Модуль python-docx не установлен'}), 500
-    uploaded = request.files.get('file')
-    if not uploaded or uploaded.filename == '':
-        return jsonify({'error': 'Файл не выбран'}), 400
-    try:
-        md_bytes = uploaded.read()
-        logger.info(f"POST /api/convert/md-to-docx: файл прочитан, {len(md_bytes)} байт")
-    except Exception as e:
-        logger.error(f"Ошибка чтения файла MD → DOCX: {e}", exc_info=True)
-        return jsonify({'error': f'Не удалось прочитать файл: {str(e)}'}), 500
-    try:
-        md_text = md_bytes.decode('utf-8')
-    except UnicodeDecodeError:
+def _find_libreoffice_binary():
+    """Ищет исполняемый файл LibreOffice / soffice."""
+    env_bin = (os.getenv('LIBREOFFICE_BIN') or '').strip()
+    candidates = []
+    if env_bin:
+        candidates.append(env_bin)
+    candidates.extend(['soffice', 'libreoffice'])
+    if platform.system() == 'Windows':
+        candidates.extend([
+            r'C:\Program Files\LibreOffice\program\soffice.exe',
+            r'C:\Program Files (x86)\LibreOffice\program\soffice.exe',
+        ])
+    for cand in candidates:
         try:
-            md_text = md_bytes.decode('utf-8-sig')
-        except UnicodeDecodeError:
+            if Path(cand).is_file() or cand in ('soffice', 'libreoffice'):
+                result = subprocess.run(
+                    [cand, '--version'], capture_output=True, text=True, timeout=8
+                )
+                if result.returncode == 0:
+                    return cand
+        except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
+def _convert_docx_to_pdf_libreoffice(docx_path: Path, out_dir: Path):
+    """DOCX → PDF через LibreOffice. Возвращает (pdf_path|None, error|None)."""
+    binary = _find_libreoffice_binary()
+    if not binary:
+        return None, None  # не ошибка — просто недоступно
+    try:
+        result = subprocess.run(
+            [
+                binary, '--headless', '--nologo', '--nofirststartwizard',
+                '--convert-to', 'pdf', '--outdir', str(out_dir), str(docx_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=DOCX_PDF_TIMEOUT,
+            cwd=str(out_dir),
+        )
+        pdf_path = out_dir / (docx_path.stem + '.pdf')
+        if result.returncode != 0 or not pdf_path.exists():
+            err = (result.stderr or result.stdout or 'LibreOffice не создал PDF').strip()
+            return None, f'Ошибка LibreOffice: {err}'
+        return pdf_path, None
+    except subprocess.TimeoutExpired:
+        return None, f'Конвертация в PDF заняла больше {DOCX_PDF_TIMEOUT} с'
+    except Exception as e:
+        return None, f'Ошибка LibreOffice: {e}'
+
+
+def _convert_docx_to_pdf_word_com(docx_path: Path, pdf_path: Path):
+    """DOCX → PDF через Microsoft Word (Windows COM / PowerShell)."""
+    if platform.system() != 'Windows':
+        return None, None
+    docx_abs = str(docx_path.resolve())
+    pdf_abs = str(pdf_path.resolve())
+    # wdFormatPDF = 17
+    ps_script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$word = New-Object -ComObject Word.Application; "
+        "$word.Visible = $false; "
+        "$word.DisplayAlerts = 0; "
+        "try { "
+        f"$doc = $word.Documents.Open('{docx_abs.replace(chr(39), chr(39)+chr(39))}'); "
+        f"$doc.SaveAs2('{pdf_abs.replace(chr(39), chr(39)+chr(39))}', 17); "
+        "$doc.Close($false); "
+        "} finally { "
+        "$word.Quit(); "
+        "[System.GC]::Collect(); [System.GC]::WaitForPendingFinalizers(); "
+        "}"
+    )
+    try:
+        result = subprocess.run(
+            ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps_script],
+            capture_output=True,
+            text=True,
+            timeout=DOCX_PDF_TIMEOUT,
+        )
+        if result.returncode != 0 or not pdf_path.exists():
+            err = (result.stderr or result.stdout or 'Word не создал PDF').strip()
+            return None, f'Ошибка Microsoft Word: {err}'
+        return pdf_path, None
+    except FileNotFoundError:
+        return None, None
+    except subprocess.TimeoutExpired:
+        return None, f'Конвертация в PDF через Word заняла больше {DOCX_PDF_TIMEOUT} с'
+    except Exception as e:
+        return None, f'Ошибка Microsoft Word: {e}'
+
+
+def _convert_docx_to_pdf_docx2pdf(docx_path: Path, pdf_path: Path):
+    """DOCX → PDF через пакет docx2pdf (если установлен; нужен Word)."""
+    try:
+        from docx2pdf import convert as docx2pdf_convert
+    except ImportError:
+        return None, None
+    try:
+        docx2pdf_convert(str(docx_path), str(pdf_path))
+        if not pdf_path.exists():
+            return None, 'docx2pdf не создал PDF'
+        return pdf_path, None
+    except Exception as e:
+        return None, f'Ошибка docx2pdf: {e}'
+
+
+def _convert_docx_to_pdf_playwright(docx_path: Path, pdf_path: Path):
+    """
+    Запасной путь: Pandoc DOCX→HTML, затем Chromium (Playwright) печатает PDF.
+    Сохраняет кириллицу без LibreOffice/Word.
+    """
+    try:
+        result = subprocess.run(['pandoc', '--version'], capture_output=True, text=True, timeout=5)
+        if result.returncode != 0:
+            return None, None
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None, None
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return None, None
+
+    html_path = docx_path.with_suffix('.html')
+    try:
+        conv = subprocess.run(
+            [
+                'pandoc', str(docx_path), '-f', 'docx', '-t', 'html5',
+                '--standalone', '-o', str(html_path),
+                '-V', 'lang=ru',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=MD_DOCX_TIMEOUT,
+        )
+        if conv.returncode != 0 or not html_path.exists():
+            err = (conv.stderr or conv.stdout or 'Pandoc не создал HTML').strip()
+            return None, f'Ошибка Pandoc (DOCX→HTML): {err}'
+    except subprocess.TimeoutExpired:
+        return None, f'Конвертация DOCX→HTML заняла больше {MD_DOCX_TIMEOUT} с'
+    except Exception as e:
+        return None, f'Ошибка Pandoc (DOCX→HTML): {e}'
+
+    # Базовые стили для читаемого PDF
+    try:
+        html = html_path.read_text(encoding='utf-8')
+        style = (
+            '<style>'
+            'body{font-family:Segoe UI,DejaVu Sans,Arial,sans-serif;font-size:11pt;'
+            'line-height:1.35;color:#111;max-width:100%;margin:0;}'
+            'h1,h2,h3,h4{page-break-after:avoid;} '
+            'table{border-collapse:collapse;width:100%;font-size:9pt;} '
+            'th,td{border:1px solid #ccc;padding:4px 6px;vertical-align:top;} '
+            'pre,code{font-family:Consolas,monospace;font-size:9pt;} '
+            'a{color:#0645ad;}'
+            '</style>'
+        )
+        if '</head>' in html:
+            html = html.replace('</head>', style + '</head>', 1)
+        else:
+            html = style + html
+        html_path.write_text(html, encoding='utf-8')
+    except Exception as e:
+        logger.warning(f"DOCX→PDF: не удалось дополнить HTML стилями: {e}")
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
             try:
-                md_text = md_bytes.decode('cp1251')
-            except (UnicodeDecodeError, LookupError):
-                return jsonify({
-                    'error': 'Неподдерживаемая кодировка файла. Сохраните файл в UTF-8 и попробуйте снова.'
-                }), 400
+                page = browser.new_page()
+                page.goto(html_path.resolve().as_uri(), wait_until='load', timeout=60000)
+                page.pdf(
+                    path=str(pdf_path),
+                    format='A4',
+                    print_background=True,
+                    margin={'top': '18mm', 'bottom': '18mm', 'left': '16mm', 'right': '16mm'},
+                )
+            finally:
+                browser.close()
+        if not pdf_path.exists():
+            return None, 'Playwright не создал PDF'
+        return pdf_path, None
+    except Exception as e:
+        return None, f'Ошибка Playwright (HTML→PDF): {e}'
+
+
+def _convert_docx_to_pdf(docx_bytes: bytes):
+    """
+    Конвертирует DOCX в PDF.
+    Порядок: LibreOffice → docx2pdf → Microsoft Word → Pandoc+Playwright.
+    Возвращает (pdf_bytes|None, error|None).
+    """
+    if not docx_bytes:
+        return None, 'Пустой DOCX'
+    last_err = None
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        docx_path = tmp / 'input.docx'
+        pdf_path = tmp / 'input.pdf'
+        docx_path.write_bytes(docx_bytes)
+
+        # Word COM часто ломается на старых установках Office — держим его после Playwright.
+        for name, fn in (
+            ('LibreOffice', lambda: _convert_docx_to_pdf_libreoffice(docx_path, tmp)),
+            ('docx2pdf', lambda: _convert_docx_to_pdf_docx2pdf(docx_path, pdf_path)),
+            ('Playwright', lambda: _convert_docx_to_pdf_playwright(docx_path, pdf_path)),
+            ('Word', lambda: _convert_docx_to_pdf_word_com(docx_path, pdf_path)),
+        ):
+            pdf_file, err = fn()
+            if pdf_file and Path(pdf_file).exists():
+                return Path(pdf_file).read_bytes(), None
+            if err:
+                last_err = err
+                logger.warning(f"DOCX→PDF {name}: {err}")
+
+        return None, last_err or (
+            'Не удалось создать PDF. Установите LibreOffice '
+            '(https://www.libreoffice.org/) или убедитесь, что доступны Pandoc и Playwright/Chromium. '
+            'На сервере Linux: apt install libreoffice-writer.'
+        )
+
+
+def _decode_text_bytes(raw: bytes):
+    """Декодирует текстовые байты в str."""
+    for enc in ('utf-8', 'utf-8-sig', 'cp1251'):
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return None
+
+
+def _parse_spacing_options_from_request():
+    """Читает spacing/options/use_pandoc_default из form-запроса."""
     spacing = None
     options = None
     try:
@@ -2379,50 +2651,258 @@ def convert_md_to_docx():
             options = json.loads(raw_opts)
     except (TypeError, ValueError):
         pass
+    use_pandoc_default = request.form.get('use_pandoc_default') in ('1', 'true', 'yes')
+    return spacing, options, use_pandoc_default
+
+
+def _prepare_text_for_convert(raw_text: str):
+    """
+    Нормализация входа: HTML→plain при необходимости, лимит длины,
+    режим markdown|plain. Возвращает (text, content_mode, error_message|None).
+    """
+    if raw_text is None:
+        return None, None, 'Пустой текст'
+    text = raw_text
+    if _looks_like_html(text):
+        text = _strip_html_to_plain(text)
+    if not isinstance(text, str) or not text.strip():
+        return None, None, 'Пустой текст после обработки'
+    if len(text) > TEXT_CONVERT_MAX_CHARS:
+        return None, None, (
+            f'Текст слишком большой: {len(text)} символов. '
+            f'Максимум — {TEXT_CONVERT_MAX_CHARS} символов. Сократите текст или разбейте на части.'
+        )
+    mode = _detect_text_content_mode(text)
+    return text, mode, None
+
+
+def _get_md_payload_from_request():
+    """
+    Текст из файла (.md/.txt) или поля md_text (буфер обмена).
+    Возвращает (text, base_name, input_format, content_mode, error_response|None).
+    """
+    uploaded = request.files.get('file')
+    if uploaded and uploaded.filename:
+        suf = Path(uploaded.filename).suffix.lower()
+        if suf not in _ALLOWED_TEXT_UPLOAD_EXTS:
+            return None, None, None, None, (jsonify({
+                'error': 'Допустимы только файлы .md и .txt'
+            }), 400)
+        try:
+            md_bytes = uploaded.read()
+        except Exception as e:
+            return None, None, None, None, (jsonify({'error': f'Не удалось прочитать файл: {str(e)}'}), 500)
+        md_text = _decode_text_bytes(md_bytes)
+        if md_text is None:
+            return None, None, None, None, (jsonify({
+                'error': 'Неподдерживаемая кодировка. Сохраните файл в UTF-8 и попробуйте снова.'
+            }), 400)
+        text, mode, prep_err = _prepare_text_for_convert(md_text)
+        if prep_err:
+            return None, None, None, None, (jsonify({'error': prep_err}), 400)
+        in_fmt = 'markdown' if mode == 'markdown' else 'plain'
+        base_name = Path(uploaded.filename).stem
+        return text, base_name, in_fmt, mode, None
+
+    md_text = request.form.get('md_text')
+    if md_text is None and request.is_json:
+        body = request.get_json(silent=True) or {}
+        md_text = body.get('md_text')
+    if isinstance(md_text, str) and md_text.strip():
+        text, mode, prep_err = _prepare_text_for_convert(md_text)
+        if prep_err:
+            return None, None, None, None, (jsonify({'error': prep_err}), 400)
+        base_name = (request.form.get('filename') or 'clipboard').strip() or 'clipboard'
+        base_name = Path(base_name).stem or 'clipboard'
+        in_fmt = 'markdown' if mode == 'markdown' else 'plain'
+        return text, base_name, in_fmt, mode, None
+
+    return None, None, None, None, (jsonify({
+        'error': 'Не выбран файл и не передан текст. Вставьте текст или выберите файл .md / .txt.'
+    }), 400)
+
+
+def _safe_download_stem(name: str) -> str:
+    safe = "".join(c for c in (name or '') if c.isalnum() or c in (' ', '-', '_')).rstrip()
+    return safe or 'document'
+
+
+def _file_download_response(data: bytes, download_name: str, mimetype: str):
+    """Ответ с вложением (DOCX/PDF) и корректным Content-Disposition."""
+    download_name_ascii = "".join(c if ord(c) < 128 else '_' for c in download_name).rstrip('_') or 'document'
+    disp_ascii = f'attachment; filename="{download_name_ascii}"'
+    try:
+        disp_value = f"{disp_ascii}; filename*=UTF-8''{quote(download_name, safe='')}"
+    except Exception:
+        disp_value = disp_ascii
+    resp = Response(data, status=200, mimetype=mimetype)
+    resp.headers['Content-Disposition'] = disp_value
+    resp.headers['Content-Length'] = str(len(data))
+    return resp
+
+
+def _md_text_to_docx_bytes(md_text, engine='custom', spacing=None, options=None,
+                           use_pandoc_default=False, input_format='markdown',
+                           content_mode='markdown', base_name='document'):
+    """Общая конвертация текста в DOCX. content_mode: markdown|plain."""
+    mode = content_mode or 'markdown'
+    pandoc_fmt = input_format or ('plain' if mode == 'plain' else 'markdown')
+    if mode == 'plain':
+        pandoc_fmt = 'plain'
+
+    if engine == 'pandoc':
+        docx_bytes, err = _convert_md_to_docx_pandoc(
+            md_text.encode('utf-8'), base_name, input_format=pandoc_fmt
+        )
+        if err:
+            return None, err
+        if not use_pandoc_default:
+            docx_bytes = _postprocess_pandoc_docx(docx_bytes, spacing=spacing, options=options)
+        return docx_bytes, None
+
+    if not DOCX_AVAILABLE:
+        return None, 'Модуль python-docx не установлен'
 
     def do_convert():
         doc = Document()
         t1 = time.perf_counter()
-        _md_to_docx_content(doc, md_text, spacing=spacing, options=options)
+        if mode == 'plain':
+            _plain_text_to_docx_content(doc, md_text, spacing=spacing, options=options)
+        else:
+            _md_to_docx_content(doc, md_text, spacing=spacing, options=options)
         t2 = time.perf_counter()
         file_stream = io.BytesIO()
         doc.save(file_stream)
         t3 = time.perf_counter()
         file_stream.seek(0)
-        logger.info(f"md-to-docx: разбор {t2-t1:.2f} с, сохранение DOCX {t3-t2:.2f} с, всего {t3-t1:.2f} с")
+        logger.info(
+            f"text-to-docx ({mode}): разбор {t2-t1:.2f} с, сохранение DOCX {t3-t2:.2f} с, всего {t3-t1:.2f} с"
+        )
         return file_stream.getvalue()
 
     try:
-        logger.info("POST /api/convert/md-to-docx: начало конвертации в DOCX")
         if os.environ.get('MD_DOCX_SYNC') == '1':
-            # Синхронный режим: прогресс виден в терминале (print), для отладки
-            docx_bytes = do_convert()
-        else:
-            future = _executor_md_docx.submit(do_convert)
-            docx_bytes = future.result(timeout=MD_DOCX_TIMEOUT)
-        logger.info(f"POST /api/convert/md-to-docx: готово, отправка {len(docx_bytes)} байт")
-        base_name = Path(uploaded.filename).stem
-        safe_name = "".join(c for c in base_name if c.isalnum() or c in (' ', '-', '_')).rstrip() or 'document'
-        download_name = f"{safe_name}_{datetime.now().strftime('%Y%m%d')}.docx"
-        # ASCII fallback — HTTP-заголовки latin-1 не поддерживают кириллицу
-        download_name_ascii = "".join(c if ord(c) < 128 else '_' for c in download_name).rstrip('_') or 'document.docx'
-        # RFC 5987: filename* для Unicode, filename — ASCII fallback
-        disp_ascii = f'attachment; filename="{download_name_ascii}"'
-        try:
-            encoded = quote(download_name, safe='')
-            disp_value = f'{disp_ascii}; filename*=UTF-8\'\'{encoded}'
-        except Exception:
-            disp_value = disp_ascii
-        resp = Response(docx_bytes, status=200, mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-        resp.headers['Content-Disposition'] = disp_value
-        resp.headers['Content-Length'] = str(len(docx_bytes))
-        return resp
+            return do_convert(), None
+        future = _executor_md_docx.submit(do_convert)
+        return future.result(timeout=MD_DOCX_TIMEOUT), None
     except FuturesTimeoutError:
-        logger.error("POST /api/convert/md-to-docx: таймаут конвертации")
-        return jsonify({'error': f'Конвертация заняла больше {MD_DOCX_TIMEOUT} с. Упростите файл или разбейте его.'}), 503
+        return None, f'Конвертация заняла больше {MD_DOCX_TIMEOUT} с. Упростите файл или разбейте его.'
     except Exception as e:
-        logger.error(f"Ошибка конвертации MD → DOCX: {e}", exc_info=True)
+        logger.error(f"Ошибка конвертации текста → DOCX: {e}", exc_info=True)
+        return None, f'Ошибка конвертации: {str(e)}. Попробуйте другой файл или упростите разметку.'
+
+
+@app.route('/api/convert/md-to-docx-pandoc', methods=['POST'])
+def convert_md_to_docx_pandoc():
+    """Конвертация текста → DOCX через Pandoc (файл или md_text; MD или plain)."""
+    logger.info("POST /api/convert/md-to-docx-pandoc: запрос получен")
+    md_text, base_name, in_fmt, content_mode, err_resp = _get_md_payload_from_request()
+    if err_resp:
+        return err_resp
+    spacing, options, use_pandoc_default = _parse_spacing_options_from_request()
+    logger.info(f"Pandoc конвертация: режим={content_mode}, format={in_fmt}, chars={len(md_text)}")
+    docx_bytes, err = _md_text_to_docx_bytes(
+        md_text, engine='pandoc', spacing=spacing, options=options,
+        use_pandoc_default=use_pandoc_default, input_format=in_fmt,
+        content_mode=content_mode, base_name=base_name,
+    )
+    if err:
+        logger.warning(f"Pandoc конвертация: {err}")
+        return jsonify({'error': err}), 500
+    safe_name = _safe_download_stem(base_name)
+    download_name = f"{safe_name}_{datetime.now().strftime('%Y%m%d')}.docx"
+    logger.info(f"POST /api/convert/md-to-docx-pandoc: готово, {len(docx_bytes)} байт")
+    return _file_download_response(
+        docx_bytes, download_name,
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    )
+
+
+@app.route('/api/convert/md-to-docx', methods=['POST'])
+def convert_md_to_docx():
+    """Конвертация текста → DOCX своим алгоритмом (MD или plain)."""
+    logger.info("POST /api/convert/md-to-docx: запрос получен")
+    if not DOCX_AVAILABLE:
+        return jsonify({'error': 'Модуль python-docx не установлен'}), 500
+    md_text, base_name, _in_fmt, content_mode, err_resp = _get_md_payload_from_request()
+    if err_resp:
+        return err_resp
+    spacing, options, _ = _parse_spacing_options_from_request()
+    try:
+        logger.info(
+            f"POST /api/convert/md-to-docx: начало, режим={content_mode}, chars={len(md_text)}"
+        )
+        docx_bytes, err = _md_text_to_docx_bytes(
+            md_text, engine='custom', spacing=spacing, options=options,
+            content_mode=content_mode, base_name=base_name,
+        )
+        if err:
+            status = 503 if 'больше' in err and 'с' in err else 500
+            return jsonify({'error': err}), status
+        safe_name = _safe_download_stem(base_name)
+        download_name = f"{safe_name}_{datetime.now().strftime('%Y%m%d')}.docx"
+        logger.info(f"POST /api/convert/md-to-docx: готово, отправка {len(docx_bytes)} байт")
+        return _file_download_response(
+            docx_bytes, download_name,
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        )
+    except Exception as e:
+        logger.error(f"Ошибка конвертации текста → DOCX: {e}", exc_info=True)
         return jsonify({'error': f'Ошибка конвертации: {str(e)}. Попробуйте другой файл или упростите разметку.'}), 500
+
+
+@app.route('/api/convert/docx-to-pdf', methods=['POST'])
+def convert_docx_to_pdf():
+    """Принимает DOCX-файл и возвращает PDF."""
+    logger.info("POST /api/convert/docx-to-pdf: запрос получен")
+    uploaded = request.files.get('file')
+    if not uploaded or uploaded.filename == '':
+        return jsonify({'error': 'Файл не выбран'}), 400
+    suf = Path(uploaded.filename).suffix.lower()
+    if suf not in ('.docx',):
+        return jsonify({'error': 'Нужен файл .docx'}), 400
+    try:
+        docx_bytes = uploaded.read()
+    except Exception as e:
+        logger.error(f"Ошибка чтения DOCX → PDF: {e}", exc_info=True)
+        return jsonify({'error': f'Не удалось прочитать файл: {str(e)}'}), 500
+    if not docx_bytes:
+        return jsonify({'error': 'Файл пуст'}), 400
+    pdf_bytes, err = _convert_docx_to_pdf(docx_bytes)
+    if err or not pdf_bytes:
+        return jsonify({'error': err or 'Не удалось создать PDF'}), 500
+    safe_name = _safe_download_stem(Path(uploaded.filename).stem)
+    download_name = f"{safe_name}_{datetime.now().strftime('%Y%m%d')}.pdf"
+    logger.info(f"POST /api/convert/docx-to-pdf: готово, {len(pdf_bytes)} байт")
+    return _file_download_response(pdf_bytes, download_name, 'application/pdf')
+
+
+@app.route('/api/convert/md-to-pdf', methods=['POST'])
+def convert_md_to_pdf():
+    """Текст (файл или md_text) → DOCX (pandoc/custom) → PDF."""
+    logger.info("POST /api/convert/md-to-pdf: запрос получен")
+    md_text, base_name, in_fmt, content_mode, err_resp = _get_md_payload_from_request()
+    if err_resp:
+        return err_resp
+    engine = (request.form.get('engine') or 'custom').strip().lower()
+    if engine not in ('custom', 'pandoc'):
+        engine = 'custom'
+    spacing, options, use_pandoc_default = _parse_spacing_options_from_request()
+    docx_bytes, err = _md_text_to_docx_bytes(
+        md_text, engine=engine, spacing=spacing, options=options,
+        use_pandoc_default=use_pandoc_default, input_format=in_fmt,
+        content_mode=content_mode, base_name=base_name,
+    )
+    if err or not docx_bytes:
+        status = 503 if err and 'больше' in err and 'с' in err else 500
+        return jsonify({'error': err or 'Не удалось создать DOCX'}), status
+    pdf_bytes, pdf_err = _convert_docx_to_pdf(docx_bytes)
+    if pdf_err or not pdf_bytes:
+        return jsonify({'error': pdf_err or 'Не удалось создать PDF'}), 500
+    safe_name = _safe_download_stem(base_name)
+    download_name = f"{safe_name}_{datetime.now().strftime('%Y%m%d')}.pdf"
+    logger.info(f"POST /api/convert/md-to-pdf: готово, {len(pdf_bytes)} байт")
+    return _file_download_response(pdf_bytes, download_name, 'application/pdf')
 
 
 if __name__ == '__main__':

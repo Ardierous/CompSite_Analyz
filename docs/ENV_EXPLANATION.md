@@ -16,7 +16,7 @@
 **Содержимое `.env`:**
 ```env
 OPENAI_API_KEY=sk-ваш-реальный-ключ-здесь
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False
@@ -43,7 +43,7 @@ env_file:
 ```bash
 # Внутри контейнера эти переменные доступны как:
 OPENAI_API_KEY=sk-ваш-реальный-ключ-здесь
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False
@@ -122,7 +122,7 @@ docker-compose -f scripts/docker-compose.prod.yml exec web env | grep OPENAI
 
 # Должно показать:
 # OPENAI_API_KEY=sk-ваш-ключ
-# OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+# OPENAI_API_BASE=https://api.proxyapi.ru/v1
 ```
 
 ## 🚨 Частые ошибки
@@ -164,7 +164,7 @@ cat ~/comp-site-analyz/.env
 cd ~/comp-site-analyz
 cat > .env << 'EOF'
 OPENAI_API_KEY=sk-ваш-реальный-ключ-здесь
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False

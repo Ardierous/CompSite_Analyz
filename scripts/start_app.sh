@@ -44,7 +44,7 @@ if [ ! -f ".env" ]; then
         echo ""
         echo "Минимально необходимые переменные:"
         echo "   OPENAI_API_KEY=your_key_here"
-        echo "   OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1"
+        echo "   OPENAI_API_BASE=https://api.proxyapi.ru/v1"
         echo ""
         read -p "Нажмите Enter после редактирования .env файла..."
     else

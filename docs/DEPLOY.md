@@ -53,7 +53,7 @@ nano .env
 
 ```env
 OPENAI_API_KEY=your_proxyapi_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 ```
 
 ### 3. Запуск приложения

@@ -53,7 +53,7 @@ nano .env
 ```env
 # OpenAI API (ProxyAPI)
 OPENAI_API_KEY=your_proxyapi_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 
 # Flask настройки
 FLASK_HOST=0.0.0.0
@@ -157,7 +157,7 @@ if [ ! -f .env ]; then
     echo "⚠️  Создан файл .env из примера. Отредактируйте его: nano .env"
     echo "⚠️  Минимально необходимые переменные:"
     echo "   OPENAI_API_KEY=your_proxyapi_key_here"
-    echo "   OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1"
+    echo "   OPENAI_API_BASE=https://api.proxyapi.ru/v1"
     read -p "Нажмите Enter после редактирования .env файла..."
 fi
 

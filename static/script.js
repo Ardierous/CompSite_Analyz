@@ -26,15 +26,27 @@ const btnMdToDocxCustomFromModal = document.getElementById('btnMdToDocxCustomFro
 const backToInstrumentsBtn = document.getElementById('backToInstrumentsBtn');
 const toolModalOverlay = document.getElementById('toolModalOverlay');
 const toolModalCloseBtn = document.getElementById('toolModalCloseBtn');
-const toolModalMdToDocxBtn = document.getElementById('toolModalMdToDocxBtn');
+const toolModalSourceStep = document.getElementById('toolModalSourceStep');
+const toolModalSaveStep = document.getElementById('toolModalSaveStep');
+const btnSourceFromFile = document.getElementById('btnSourceFromFile');
+const btnSourceFromClipboard = document.getElementById('btnSourceFromClipboard');
+const toolModalClipboardPanel = document.getElementById('toolModalClipboardPanel');
+const clipboardMdText = document.getElementById('clipboardMdText');
+const btnBuildDocxFromClipboard = document.getElementById('btnBuildDocxFromClipboard');
+const btnSaveAsDocx = document.getElementById('btnSaveAsDocx');
+const btnSaveAsPdf = document.getElementById('btnSaveAsPdf');
 const toolModalError = document.getElementById('toolModalError');
 const mdFileInput = document.getElementById('mdFileInput');
 const toolModalTitle = document.getElementById('toolModalTitle');
-const mdDocxCustomOptions = document.getElementById('mdDocxCustomOptions');
 const mdDocxPandocDefaultRow = document.getElementById('mdDocxPandocDefaultRow');
 const mdDocxPandocDefault = document.getElementById('mdDocxPandocDefault');
 const mdDocxPostprocessSettings = document.getElementById('mdDocxPostprocessSettings');
 const mdDocxListMarkerRow = document.getElementById('mdDocxListMarkerRow');
+
+/** Готовый DOCX после конвертации — для шага «Сохранить в docx / pdf» */
+let pendingDocxBlob = null;
+let pendingDocxFilename = 'document.docx';
+const TEXT_CONVERT_MAX_CHARS = 500000;
 const entryBtn = document.getElementById('entryBtn');
 const loginModalOverlay = document.getElementById('loginModalOverlay');
 const loginPasswordInput = document.getElementById('loginPasswordInput');
@@ -381,41 +393,214 @@ function setPostprocessSettingsEnabled(enabled) {
     });
 }
 
-// Открытие модалки MD→DOCX с выбором движка (pandoc / custom)
-function openMdToDocxModal(engine) {
+function hideUsefulToolsModal() {
+    if (!usefulToolsModalOverlay) return;
+    usefulToolsModalOverlay.style.display = 'none';
+    usefulToolsModalOverlay.setAttribute('aria-hidden', 'true');
+}
+
+function clearPendingDocx() {
+    pendingDocxBlob = null;
+    pendingDocxFilename = 'document.docx';
+}
+
+function closeToolModal() {
     if (!toolModalOverlay) return;
-    toolModalOverlay.dataset.engine = engine || 'pandoc';
-    toolModalOverlay.style.display = 'flex';
-    toolModalOverlay.setAttribute('aria-hidden', 'false');
+    toolModalOverlay.style.display = 'none';
+    toolModalOverlay.setAttribute('aria-hidden', 'true');
+    clearPendingDocx();
+    if (toolModalClipboardPanel) toolModalClipboardPanel.style.display = 'none';
+    if (clipboardMdText) clipboardMdText.value = '';
+}
+
+function collectMdDocxFormData(extra = {}) {
+    const formData = new FormData();
+    Object.entries(extra).forEach(([key, value]) => {
+        if (value !== undefined && value !== null) formData.append(key, value);
+    });
+    const spacing = {
+        normal: { before: parseInt(document.getElementById('mdDocxNormalBefore')?.value || 0, 10) || 0, after: parseInt(document.getElementById('mdDocxNormalAfter')?.value || 0, 10) || 0 },
+        heading1: { before: parseInt(document.getElementById('mdDocxH1Before')?.value || 12, 10) || 0, after: parseInt(document.getElementById('mdDocxH1After')?.value || 6, 10) || 0 },
+        heading2: { before: parseInt(document.getElementById('mdDocxH2Before')?.value || 10, 10) || 0, after: parseInt(document.getElementById('mdDocxH2After')?.value || 4, 10) || 0 },
+        heading3: { before: parseInt(document.getElementById('mdDocxH3Before')?.value || 8, 10) || 0, after: parseInt(document.getElementById('mdDocxH3After')?.value || 4, 10) || 0 },
+        heading4: { before: parseInt(document.getElementById('mdDocxH4Before')?.value || 6, 10) || 0, after: parseInt(document.getElementById('mdDocxH4After')?.value || 2, 10) || 0 },
+    };
+    formData.append('spacing', JSON.stringify(spacing));
+    const engine = extra.engine || (toolModalOverlay && toolModalOverlay.dataset.engine) || 'pandoc';
+    const usePandocDefault = (engine === 'pandoc' && document.getElementById('mdDocxPandocDefault')?.checked);
+    formData.append('use_pandoc_default', usePandocDefault ? '1' : '0');
+    const options = {
+        line_spacing: parseFloat(document.getElementById('mdDocxLineSpacing')?.value || 1.15),
+        table_font_size: parseInt(document.getElementById('mdDocxTableFont')?.value || 9, 10) || 9,
+        main_font_size: parseInt(document.getElementById('mdDocxMainFont')?.value || 11, 10) || 11,
+        alternating_rows: document.getElementById('mdDocxAlternatingRows')?.checked !== false,
+        list_marker: document.getElementById('mdDocxListMarker')?.value || 'default',
+    };
+    formData.append('options', JSON.stringify(options));
+    return formData;
+}
+
+function filenameFromContentDisposition(headerValue, fallback) {
+    let filename = fallback;
+    if (headerValue && headerValue.includes('filename=')) {
+        const m = headerValue.match(/filename\*=(?:UTF-8'')?([^';\n]+)/i)
+            || headerValue.match(/filename=['"]?([^'";\n]+)/);
+        if (m) {
+            try {
+                filename = decodeURIComponent(m[1].trim().replace(/^"(.*)"$/, '$1'));
+            } catch (_) {
+                filename = m[1].trim();
+            }
+        }
+    }
+    return filename;
+}
+
+function triggerBlobDownload(blob, filename) {
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    requestAnimationFrame(() => {
+        a.click();
+        setTimeout(() => {
+            window.URL.revokeObjectURL(url);
+            if (a.parentNode) document.body.removeChild(a);
+        }, 300);
+    });
+}
+
+async function fetchConvertedBlob(response, fallbackName) {
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok) {
+        let msg = `Ошибка ${response.status}: ${response.statusText}`;
+        if (contentType.includes('application/json')) {
+            try {
+                const err = await response.json();
+                msg = err.error || msg;
+            } catch (_) {}
+        }
+        throw new Error(msg);
+    }
+    if (contentType.includes('application/json')) {
+        const data = await response.json();
+        throw new Error(data.error || 'Ошибка конвертации');
+    }
+    const blob = await response.blob();
+    if (!blob || blob.size === 0) {
+        throw new Error('Сервер вернул пустой файл');
+    }
+    const filename = filenameFromContentDisposition(
+        response.headers.get('content-disposition'),
+        fallbackName
+    );
+    return { blob, filename };
+}
+
+function showToolModalError(message) {
+    if (toolModalError) {
+        toolModalError.textContent = message;
+        toolModalError.style.display = 'block';
+    } else {
+        showError(message);
+    }
+}
+
+function hideToolModalError() {
     if (toolModalError) {
         toolModalError.style.display = 'none';
         toolModalError.textContent = '';
     }
-    if (toolModalTitle) {
-        toolModalTitle.textContent = engine === 'custom' ? 'MD → DOCX (свой алгоритм)' : 'MD → DOCX (Pandoc)';
+}
+
+function networkConvertErrorMessage(raw) {
+    const text = (raw || '').trim();
+    if (text === 'Failed to fetch' || text.toLowerCase().includes('failed to fetch')) {
+        return 'Не удалось связаться с сервером. Проверьте, что приложение запущено и страница открыта по адресу сервера (например http://localhost:5000).';
     }
-    if (mdDocxCustomOptions) {
-        mdDocxCustomOptions.style.display = 'block';
+    if (text.toLowerCase().includes('network') || text.toLowerCase().includes('load')) {
+        return 'Ошибка сети или сервер не отвечает. Убедитесь, что приложение запущено.';
     }
+    return 'Ошибка при конвертации: ' + text;
+}
+
+function applyEngineSettingsUi(engine) {
     if (mdDocxPandocDefaultRow) {
         mdDocxPandocDefaultRow.style.display = engine === 'pandoc' ? 'block' : 'none';
     }
     if (mdDocxListMarkerRow) {
         mdDocxListMarkerRow.style.display = engine === 'custom' ? 'flex' : 'none';
     }
+    if (mdDocxPostprocessSettings) {
+        mdDocxPostprocessSettings.style.display = 'block';
+    }
     if (engine === 'pandoc' && mdDocxPandocDefault) {
-        const useDefault = mdDocxPandocDefault.checked;
-        setPostprocessSettingsEnabled(!useDefault);
+        setPostprocessSettingsEnabled(!mdDocxPandocDefault.checked);
     } else {
         setPostprocessSettingsEnabled(true);
     }
 }
 
+function showToolModalStep(step) {
+    if (!toolModalOverlay) return;
+    toolModalOverlay.dataset.step = step;
+    if (toolModalSourceStep) {
+        toolModalSourceStep.style.display = step === 'source' ? 'block' : 'none';
+    }
+    if (toolModalSaveStep) {
+        toolModalSaveStep.style.display = step === 'save' ? 'block' : 'none';
+    }
+}
+
+function openMdConvertModal(engine) {
+    if (!toolModalOverlay) return;
+    const resolvedEngine = engine || 'pandoc';
+    clearPendingDocx();
+    toolModalOverlay.dataset.engine = resolvedEngine;
+    toolModalOverlay.style.display = 'flex';
+    toolModalOverlay.setAttribute('aria-hidden', 'false');
+    hideToolModalError();
+    if (toolModalClipboardPanel) toolModalClipboardPanel.style.display = 'none';
+    if (clipboardMdText) clipboardMdText.value = '';
+    showToolModalStep('source');
+    if (toolModalTitle) {
+        toolModalTitle.textContent = resolvedEngine === 'custom'
+            ? 'MD → DOCX / PDF (свой алгоритм)'
+            : 'MD → DOCX / PDF (Pandoc)';
+    }
+    applyEngineSettingsUi(resolvedEngine);
+}
+
+function openSaveStep(blob, filename) {
+    pendingDocxBlob = blob;
+    pendingDocxFilename = filename || 'document.docx';
+    hideToolModalError();
+    showToolModalStep('save');
+    if (toolModalTitle) {
+        const engine = toolModalOverlay?.dataset.engine || 'pandoc';
+        toolModalTitle.textContent = engine === 'custom'
+            ? 'Сохранение (свой алгоритм)'
+            : 'Сохранение (Pandoc)';
+    }
+}
+
+async function buildDocxFromFormData(formData, engine, fallbackName) {
+    const apiUrl = engine === 'custom' ? '/api/convert/md-to-docx' : '/api/convert/md-to-docx-pandoc';
+    const response = await fetch(apiUrl, { method: 'POST', body: formData });
+    return fetchConvertedBlob(response, fallbackName);
+}
+
 if (mdDocxPandocDefault) {
     mdDocxPandocDefault.addEventListener('change', () => {
-        setPostprocessSettingsEnabled(!mdDocxPandocDefault.checked);
+        const engine = toolModalOverlay?.dataset.engine || 'pandoc';
+        if (engine === 'pandoc') {
+            setPostprocessSettingsEnabled(!mdDocxPandocDefault.checked);
+        }
     });
 }
+
 // «Полезные инструменты» — открытие модалки
 if (btnUsefulTools && usefulToolsModalOverlay) {
     btnUsefulTools.addEventListener('click', () => {
@@ -424,32 +609,23 @@ if (btnUsefulTools && usefulToolsModalOverlay) {
     });
 }
 if (usefulToolsCloseBtn && usefulToolsModalOverlay) {
-    usefulToolsCloseBtn.addEventListener('click', () => {
-        usefulToolsModalOverlay.style.display = 'none';
-        usefulToolsModalOverlay.setAttribute('aria-hidden', 'true');
-    });
+    usefulToolsCloseBtn.addEventListener('click', () => hideUsefulToolsModal());
 }
 if (usefulToolsModalOverlay) {
     usefulToolsModalOverlay.addEventListener('click', (e) => {
-        if (e.target === usefulToolsModalOverlay) {
-            usefulToolsModalOverlay.style.display = 'none';
-            usefulToolsModalOverlay.setAttribute('aria-hidden', 'true');
-        }
+        if (e.target === usefulToolsModalOverlay) hideUsefulToolsModal();
     });
 }
-// MD→DOCX из модалки «Полезные инструменты»
 if (btnMdToDocxFromModal && toolModalOverlay) {
     btnMdToDocxFromModal.addEventListener('click', () => {
-        usefulToolsModalOverlay.style.display = 'none';
-        usefulToolsModalOverlay.setAttribute('aria-hidden', 'true');
-        openMdToDocxModal('pandoc');
+        hideUsefulToolsModal();
+        openMdConvertModal('pandoc');
     });
 }
 if (btnMdToDocxCustomFromModal && toolModalOverlay) {
     btnMdToDocxCustomFromModal.addEventListener('click', () => {
-        usefulToolsModalOverlay.style.display = 'none';
-        usefulToolsModalOverlay.setAttribute('aria-hidden', 'true');
-        openMdToDocxModal('custom');
+        hideUsefulToolsModal();
+        openMdConvertModal('custom');
     });
 }
 
@@ -523,6 +699,9 @@ if (loginSubmitBtn && loginPasswordInput) {
                 body: JSON.stringify({ password })
             });
             const data = await response.json();
+            if (!response.ok) {
+                throw new Error((data && data.error) || `Ошибка ${response.status}`);
+            }
             if (data.ok && !data.admin) {
                 sessionStorage.setItem(AUTH_STORAGE_KEY, '1');
                 if (btnAnalysis) btnAnalysis.disabled = false;
@@ -608,149 +787,208 @@ if (adminModalOverlay) {
 }
 
 if (toolModalCloseBtn && toolModalOverlay) {
-    toolModalCloseBtn.addEventListener('click', () => {
-        toolModalOverlay.style.display = 'none';
-        toolModalOverlay.setAttribute('aria-hidden', 'true');
-    });
+    toolModalCloseBtn.addEventListener('click', () => closeToolModal());
 }
 if (toolModalOverlay) {
     toolModalOverlay.addEventListener('click', (e) => {
-        if (e.target === toolModalOverlay) {
-            toolModalOverlay.style.display = 'none';
-            toolModalOverlay.setAttribute('aria-hidden', 'true');
-        }
+        if (e.target === toolModalOverlay) closeToolModal();
     });
 }
 
-// MD → DOCX: по клику на кнопку в модалке — выбор файла
-if (toolModalMdToDocxBtn && mdFileInput) {
-    toolModalMdToDocxBtn.addEventListener('click', () => {
+if (btnSourceFromFile && mdFileInput) {
+    btnSourceFromFile.addEventListener('click', () => {
+        hideToolModalError();
+        if (toolModalClipboardPanel) toolModalClipboardPanel.style.display = 'none';
         mdFileInput.value = '';
         mdFileInput.click();
     });
 }
-// Показать ошибку в модалке MD→DOCX (модалка остаётся открытой для повторной попытки)
-function showToolModalError(message) {
-    if (toolModalError) {
-        toolModalError.textContent = message;
-        toolModalError.style.display = 'block';
-    } else {
-        showError(message);
+
+function stripHtmlToPlainClient(html) {
+    try {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        doc.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+        doc.querySelectorAll('p, div, tr, li, h1, h2, h3, h4, h5, h6, table').forEach((el) => {
+            el.appendChild(doc.createTextNode('\n'));
+        });
+        return (doc.body && doc.body.textContent) ? doc.body.textContent : '';
+    } catch (_) {
+        return html.replace(/<[^>]+>/g, ' ');
     }
 }
 
-function hideToolModalError() {
-    if (toolModalError) {
-        toolModalError.style.display = 'none';
-        toolModalError.textContent = '';
+function validateTextLength(text) {
+    if (!text || !String(text).trim()) {
+        return 'Вставьте или выберите непустой текст.';
+    }
+    if (String(text).length > TEXT_CONVERT_MAX_CHARS) {
+        return `Текст слишком большой: ${String(text).length} символов. Максимум — ${TEXT_CONVERT_MAX_CHARS} символов.`;
+    }
+    return null;
+}
+
+async function pasteClipboardIntoTextarea() {
+    if (!clipboardMdText) return;
+    try {
+        let text = '';
+        if (navigator.clipboard && navigator.clipboard.read) {
+            try {
+                const items = await navigator.clipboard.read();
+                let html = '';
+                let plain = '';
+                for (const item of items) {
+                    if (item.types.includes('text/html')) {
+                        html = await (await item.getType('text/html')).text();
+                    }
+                    if (item.types.includes('text/plain')) {
+                        plain = await (await item.getType('text/plain')).text();
+                    }
+                }
+                // Из Word часто полезнее HTML→текст; иначе берём plain
+                if (html && /<[a-zA-Z][^>]*>/.test(html) && (html.includes('<p') || html.includes('<div') || html.includes('<body'))) {
+                    text = stripHtmlToPlainClient(html);
+                } else {
+                    text = plain || stripHtmlToPlainClient(html);
+                }
+            } catch (_) {
+                // fallback ниже
+            }
+        }
+        if (!text && navigator.clipboard && navigator.clipboard.readText) {
+            text = await navigator.clipboard.readText();
+        }
+        if (!text || !text.trim()) {
+            clipboardMdText.focus();
+            showToolModalError('Буфер обмена пуст или недоступен. Вставьте текст вручную: Ctrl+V.');
+            return;
+        }
+        const lenErr = validateTextLength(text);
+        if (lenErr) {
+            showToolModalError(lenErr);
+            return;
+        }
+        clipboardMdText.value = text;
+        clipboardMdText.focus();
+    } catch (e) {
+        clipboardMdText.focus();
+        showToolModalError('Не удалось прочитать буфер (нужно разрешение браузера). Вставьте текст вручную: Ctrl+V.');
     }
 }
 
-// После выбора .md — отправка на сервер и скачивание DOCX
+if (btnSourceFromClipboard) {
+    btnSourceFromClipboard.addEventListener('click', async () => {
+        hideToolModalError();
+        if (toolModalClipboardPanel) {
+            toolModalClipboardPanel.style.display = 'block';
+        }
+        await pasteClipboardIntoTextarea();
+    });
+}
+
 if (mdFileInput) {
     mdFileInput.addEventListener('change', async () => {
         const file = mdFileInput.files[0];
         if (!file) return;
-        const btn = toolModalMdToDocxBtn;
+        const name = (file.name || '').toLowerCase();
+        if (!(/\.(md|markdown|txt)$/i.test(name))) {
+            showToolModalError('Допустимы только файлы .md и .txt');
+            mdFileInput.value = '';
+            return;
+        }
         const engine = (toolModalOverlay && toolModalOverlay.dataset.engine) || 'pandoc';
         hideToolModalError();
-        if (btn) btn.disabled = true;
+        if (btnSourceFromFile) btnSourceFromFile.disabled = true;
+        if (btnSourceFromClipboard) btnSourceFromClipboard.disabled = true;
         try {
-            const formData = new FormData();
-            formData.append('file', file);
-            formData.append('engine', engine);
-            const spacing = {
-                normal: { before: parseInt(document.getElementById('mdDocxNormalBefore')?.value || 0, 10) || 0, after: parseInt(document.getElementById('mdDocxNormalAfter')?.value || 0, 10) || 0 },
-                heading1: { before: parseInt(document.getElementById('mdDocxH1Before')?.value || 12, 10) || 0, after: parseInt(document.getElementById('mdDocxH1After')?.value || 6, 10) || 0 },
-                heading2: { before: parseInt(document.getElementById('mdDocxH2Before')?.value || 10, 10) || 0, after: parseInt(document.getElementById('mdDocxH2After')?.value || 4, 10) || 0 },
-                heading3: { before: parseInt(document.getElementById('mdDocxH3Before')?.value || 8, 10) || 0, after: parseInt(document.getElementById('mdDocxH3After')?.value || 4, 10) || 0 },
-                heading4: { before: parseInt(document.getElementById('mdDocxH4Before')?.value || 6, 10) || 0, after: parseInt(document.getElementById('mdDocxH4After')?.value || 2, 10) || 0 },
-            };
-            formData.append('spacing', JSON.stringify(spacing));
-            const usePandocDefault = (engine === 'pandoc' && document.getElementById('mdDocxPandocDefault')?.checked);
-            formData.append('use_pandoc_default', usePandocDefault ? '1' : '0');
-            const options = {
-                line_spacing: parseFloat(document.getElementById('mdDocxLineSpacing')?.value || 1.15),
-                table_font_size: parseInt(document.getElementById('mdDocxTableFont')?.value || 9, 10) || 9,
-                main_font_size: parseInt(document.getElementById('mdDocxMainFont')?.value || 11, 10) || 11,
-                alternating_rows: document.getElementById('mdDocxAlternatingRows')?.checked !== false,
-                list_marker: document.getElementById('mdDocxListMarker')?.value || 'default',
-            };
-            formData.append('options', JSON.stringify(options));
-            const apiUrl = engine === 'custom' ? '/api/convert/md-to-docx' : '/api/convert/md-to-docx-pandoc';
-            const response = await fetch(apiUrl, {
-                method: 'POST',
-                body: formData,
+            const preview = await file.text();
+            const lenErr = validateTextLength(preview);
+            if (lenErr) {
+                showToolModalError(lenErr);
+                return;
+            }
+            // Отправляем текст (файл уже прочитан) — так же, как из буфера
+            const formData = collectMdDocxFormData({
+                md_text: preview,
+                engine,
+                filename: file.name || 'document',
             });
-            const contentType = response.headers.get('content-type') || '';
-            if (!response.ok) {
-                let msg = `Ошибка ${response.status}: ${response.statusText}`;
-                if (contentType.includes('application/json')) {
-                    try {
-                        const err = await response.json();
-                        msg = err.error || msg;
-                    } catch (_) {}
-                }
-                showToolModalError(msg + ' Выберите файл снова или другой файл.');
-                return;
-            }
-            // Ответ 200 с JSON — значит сервер вернул ошибку в теле
-            if (contentType.includes('application/json')) {
-                try {
-                    const data = await response.json();
-                    showToolModalError((data.error || 'Ошибка конвертации') + ' Выберите файл снова.');
-                } catch (_) {
-                    showToolModalError('Неожиданный ответ сервера. Выберите файл снова.');
-                }
-                return;
-            }
-            const blob = await response.blob();
-            if (!blob || blob.size === 0) {
-                showToolModalError('Сервер вернул пустой файл. Попробуйте другой файл или проверьте сервер.');
-                return;
-            }
-            const name = response.headers.get('content-disposition');
-            let filename = (file.name || 'document').replace(/\.[^/.]+$/, '') + '_converted.docx';
-            if (name && name.includes('filename=')) {
-                const m = name.match(/filename\*?=(?:UTF-8'')?([^'";\n]+)/i) || name.match(/filename=['"]?([^'";\n]+)/);
-                if (m) {
-                    try {
-                        filename = decodeURIComponent(m[1].trim().replace(/^"(.*)"$/, '$1'));
-                    } catch (_) {
-                        filename = m[1].trim();
-                    }
-                }
-            }
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            a.style.display = 'none';
-            document.body.appendChild(a);
-            requestAnimationFrame(() => {
-                a.click();
-                setTimeout(() => {
-                    window.URL.revokeObjectURL(url);
-                    if (a.parentNode) document.body.removeChild(a);
-                }, 300);
-            });
-            hideToolModalError();
-            toolModalOverlay.style.display = 'none';
-            toolModalOverlay.setAttribute('aria-hidden', 'true');
+            const fallback = (file.name || 'document').replace(/\.[^/.]+$/, '') + '_converted.docx';
+            const { blob, filename } = await buildDocxFromFormData(formData, engine, fallback);
+            openSaveStep(blob, filename);
         } catch (e) {
-            const raw = (e.message || String(e)).trim();
-            let msg;
-            if (raw === 'Failed to fetch' || raw.toLowerCase().includes('failed to fetch')) {
-                msg = 'Не удалось связаться с сервером. Проверьте: 1) приложение запущено (python main.py); 2) страница открыта по адресу сервера (например http://localhost:5000), а не как файл; 3) файл не слишком большой. Затем выберите файл снова.';
-            } else if (raw.toLowerCase().includes('network') || raw.toLowerCase().includes('load')) {
-                msg = 'Ошибка сети или сервер не отвечает. Убедитесь, что приложение запущено и откройте страницу по адресу сервера (например http://localhost:5000). Выберите файл снова.';
-            } else {
-                msg = 'Ошибка при конвертации: ' + raw + ' Выберите файл снова или проверьте соединение.';
-            }
-            showToolModalError(msg);
+            showToolModalError(networkConvertErrorMessage(e.message || String(e)) + ' Выберите файл снова.');
         } finally {
             mdFileInput.value = '';
-            if (btn) btn.disabled = false;
+            if (btnSourceFromFile) btnSourceFromFile.disabled = false;
+            if (btnSourceFromClipboard) btnSourceFromClipboard.disabled = false;
+        }
+    });
+}
+
+if (btnBuildDocxFromClipboard) {
+    btnBuildDocxFromClipboard.addEventListener('click', async () => {
+        const text = (clipboardMdText && clipboardMdText.value) || '';
+        const lenErr = validateTextLength(text);
+        if (lenErr) {
+            showToolModalError(lenErr === 'Вставьте или выберите непустой текст.'
+                ? 'Сначала вставьте текст в окно.'
+                : lenErr);
+            return;
+        }
+        const engine = (toolModalOverlay && toolModalOverlay.dataset.engine) || 'custom';
+        hideToolModalError();
+        btnBuildDocxFromClipboard.disabled = true;
+        try {
+            const formData = collectMdDocxFormData({
+                md_text: text,
+                engine,
+                filename: 'clipboard',
+            });
+            const { blob, filename } = await buildDocxFromFormData(formData, engine, 'clipboard.docx');
+            openSaveStep(blob, filename);
+        } catch (e) {
+            showToolModalError(networkConvertErrorMessage(e.message || String(e)));
+        } finally {
+            btnBuildDocxFromClipboard.disabled = false;
+        }
+    });
+}
+
+if (btnSaveAsDocx) {
+    btnSaveAsDocx.addEventListener('click', () => {
+        if (!pendingDocxBlob) {
+            showToolModalError('Документ ещё не сформирован. Вернитесь и загрузите Markdown.');
+            return;
+        }
+        hideToolModalError();
+        triggerBlobDownload(pendingDocxBlob, pendingDocxFilename || 'document.docx');
+        // Окно остаётся открытым — можно сохранить и в PDF
+    });
+}
+
+if (btnSaveAsPdf) {
+    btnSaveAsPdf.addEventListener('click', async () => {
+        if (!pendingDocxBlob) {
+            showToolModalError('Документ ещё не сформирован. Вернитесь и загрузите Markdown.');
+            return;
+        }
+        hideToolModalError();
+        btnSaveAsPdf.disabled = true;
+        if (btnSaveAsDocx) btnSaveAsDocx.disabled = true;
+        try {
+            const formData = new FormData();
+            const docxName = pendingDocxFilename || 'document.docx';
+            formData.append('file', pendingDocxBlob, docxName.endsWith('.docx') ? docxName : `${docxName}.docx`);
+            const response = await fetch('/api/convert/docx-to-pdf', { method: 'POST', body: formData });
+            const fallbackPdf = docxName.replace(/\.docx$/i, '') + '.pdf';
+            const { blob, filename } = await fetchConvertedBlob(response, fallbackPdf);
+            triggerBlobDownload(blob, filename);
+            // Окно остаётся открытым — можно сохранить и в DOCX
+        } catch (e) {
+            showToolModalError(networkConvertErrorMessage(e.message || String(e)));
+        } finally {
+            btnSaveAsPdf.disabled = false;
+            if (btnSaveAsDocx) btnSaveAsDocx.disabled = false;
         }
     });
 }

@@ -18,7 +18,7 @@ mkdir -p ~/comp-site-analyz/scripts
 cd ~/comp-site-analyz
 cat > .env << 'ENVEOF'
 OPENAI_API_KEY=your_proxyapi_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False
@@ -74,7 +74,7 @@ docker-compose -f scripts/docker-compose.prod.yml logs --tail=30
 ```bash
 mkdir -p ~/comp-site-analyz/scripts && cd ~/comp-site-analyz && cat > .env << 'ENVEOF'
 OPENAI_API_KEY=YOUR_API_KEY_HERE
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False
@@ -107,7 +107,7 @@ sudo ufw allow 5000/tcp && sudo ufw allow 22/tcp && sudo ufw --force enable && d
 ```bash
 mkdir -p ~/comp-site-analyz/scripts && cd ~/comp-site-analyz && cat > .env << 'ENVEOF'
 OPENAI_API_KEY=your_proxyapi_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False
@@ -143,7 +143,7 @@ cd ~/comp-site-analyz
 # Шаг 2: Создание .env файла
 cat > .env << 'ENVEOF'
 OPENAI_API_KEY=your_proxyapi_key_here
-OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+OPENAI_API_BASE=https://api.proxyapi.ru/v1
 FLASK_HOST=0.0.0.0
 FLASK_PORT=5000
 FLASK_DEBUG=False

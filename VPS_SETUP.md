@@ -105,7 +105,7 @@ cat .env
 nano .env
 # Добавьте:
 # OPENAI_API_KEY=sk-ваш-ключ
-# OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+# OPENAI_API_BASE=https://api.proxyapi.ru/v1
 chmod 600 .env
 ```
 

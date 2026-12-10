@@ -15,7 +15,7 @@ if [ ! -f .env ]; then
     echo "⚠️  ВАЖНО: Отредактируйте .env файл: nano .env"
     echo "   Минимально необходимые переменные:"
     echo "   OPENAI_API_KEY=your_proxyapi_key_here"
-    echo "   OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1"
+    echo "   OPENAI_API_BASE=https://api.proxyapi.ru/v1"
     read -p "Нажмите Enter после редактирования .env..."
 fi
 

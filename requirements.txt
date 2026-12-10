@@ -1,5 +1,6 @@
 # Web application dependencies
-# Для кнопки «MD → DOCX» (Pandoc) требуется установленный Pandoc: https://pandoc.org/installing.html
+# Для «MD → DOCX» (Pandoc) нужен Pandoc: https://pandoc.org/installing.html
+# Для «DOCX → PDF» / «MD → PDF»: LibreOffice (Linux/Docker) или Microsoft Word (Windows)
 flask>=3.0.0
 flask-cors>=4.0.0
 python-dotenv>=1.0.0

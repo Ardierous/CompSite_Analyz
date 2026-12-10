@@ -159,7 +159,7 @@ Company/
    ```env
    # Ключ ProxyAPI (можно использовать OPENAI_API_KEY или PROXYAPI_KEY)
    OPENAI_API_KEY=your_proxyapi_key_here
-   OPENAI_API_BASE=https://api.proxyapi.ru/openai/v1
+   OPENAI_API_BASE=https://api.proxyapi.ru/v1
 
    # Опционально: настройки Flask
    FLASK_HOST=127.0.0.1  # или 0.0.0.0 для доступа извне
@@ -197,10 +197,12 @@ Company/
    - Ключи API передаются только через переменные окружения
    - В Docker образе `.env` не копируется (исключен через `.dockerignore`)
 
-### Конвертация MD → DOCX
+### Полезные инструменты (конвертация)
 
-- **Pandoc** — в интерфейсе «MD → DOCX (Pandoc)»; на машине должен быть установлен исполняемый файл `pandoc` (в Docker-образе Pandoc уже есть).
-- **Свой алгоритм** — «MD → DOCX (свой алгоритм)»: разбор Markdown в python-docx. Длинное тире в тексте при выводе нормализуется до обычного тире (— → –).
+- **MD → DOCX / PDF (Pandoc)** — нужен установленный `pandoc` (в Docker-образе уже есть).
+- **MD → DOCX / PDF (свой алгоритм)** — разбор Markdown в python-docx. Длинное тире нормализуется (— → –).
+
+Источник текста: файл (`.md` / `.txt`) или вставка из буфера обмена (в т.ч. HTML из Word → обычный текст). Если текст похож на Markdown — обрабатывается как MD, иначе — «как есть» (каждая строка = абзац). Лимит — 500 000 символов. После формирования DOCX можно сохранить как DOCX и/или PDF. Для PDF на Linux/Docker удобнее LibreOffice Writer; без него — запасной путь через Playwright/Chromium.
 
 ## Запуск
 

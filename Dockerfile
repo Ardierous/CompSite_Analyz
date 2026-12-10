@@ -15,10 +15,14 @@ ENV PYTHONUNBUFFERED=1 \
     FLASK_PORT=5000 \
     FLASK_DEBUG=False
 
-# Устанавливаем Pandoc для MD → DOCX
-RUN apt-get update && apt-get install -y --no-install-recommends pandoc && \
-    rm -rf /var/lib/apt/lists/* && \
-    pandoc --version
+# Pandoc (MD → DOCX) и LibreOffice (DOCX → PDF)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        pandoc \
+        libreoffice-writer-nogui \
+        fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && pandoc --version \
+    && (soffice --version || libreoffice --version)
 
 # Создаем non-root пользователя для безопасности
 RUN groupadd -r appuser && \
