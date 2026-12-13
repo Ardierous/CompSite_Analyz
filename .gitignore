@@ -69,5 +69,9 @@ crew_output.md
 *.bak
 *.swp
 
+# Docker: последний успешно собранный тег / локальный кэш buildx
+.last_docker_image
+.docker-cache/
+
 # Скрытый режим администратора: пароль хранится локально
 data/

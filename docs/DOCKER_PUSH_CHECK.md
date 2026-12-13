@@ -21,7 +21,7 @@
 
 - ✅ Команда сборки выполняется из корня проекта:
   ```python
-  build_cmd = f"docker build -t {image_name} -t {image_name_latest} ."
+  build_cmd = f"docker build --load -t {image_name} -t {image_name_latest} ."
   ```
   Точка (`.`) означает текущую директорию (корень проекта)
 
@@ -82,7 +82,7 @@ scripts/
 
 Команда выполняется правильно:
 ```bash
-docker build -t {image_name} -t {image_name_latest} .
+docker build --load -t {image_name} -t {image_name_latest} .
 ```
 
 - ✅ Выполняется из корня проекта
